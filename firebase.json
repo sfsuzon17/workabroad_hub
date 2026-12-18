@@ -1,0 +1,29 @@
+{
+  "flutter": {
+    "platforms": {
+      "android": {
+        "default": {
+          "projectId": "workabroad-hub-e1fee",
+          "appId": "1:454722826231:android:965fb7bb8e6e01dab108f2",
+          "fileOutput": "android/app/google-services.json"
+        }
+      },
+      "dart": {
+        "lib/firebase_options.dart": {
+          "projectId": "workabroad-hub-e1fee",
+          "configurations": {
+            "android": "1:454722826231:android:965fb7bb8e6e01dab108f2",
+            "web": "1:454722826231:web:2e6e7239bb872d17b108f2"
+          }
+        }
+      }
+    }
+  },
+  "hosting": {
+    "public": "build/web",
+    "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
+    "rewrites": [{"source": "**", "destination": "/index.html"}]
+  },
+  "firestore": {"rules": "firestore.rules"},
+  "storage": {"rules": "storage.rules"}
+}

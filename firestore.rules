@@ -1,0 +1,292 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function own(uid) { return signedIn() && request.auth.uid == uid; }
+    function userExists(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid));
+    }
+    function userRole(uid) {
+      return userExists(uid)
+        ? get(/databases/$(database)/documents/users/$(uid)).data.role
+        : '';
+    }
+    function userRoleAfter(uid) {
+      return getAfter(/databases/$(database)/documents/users/$(uid)).data.role;
+    }
+    function student() {
+      return signedIn() && userRole(request.auth.uid) in ['employee', 'student'];
+    }
+    function employer() {
+      return signedIn() && userRole(request.auth.uid) == 'employer';
+    }
+    // Site owner: create the document owners/{yourUid} by hand in the
+    // Firebase console. Owners can read counts and reports and verify
+    // employers. There is no approval step for jobs.
+    function owner() {
+      return signedIn() && exists(/databases/$(database)/documents/owners/$(request.auth.uid));
+    }
+    function activeJob(jobId) {
+      return exists(/databases/$(database)/documents/jobs/$(jobId))
+        && get(/databases/$(database)/documents/jobs/$(jobId)).data.status in ['active', 'published'];
+    }
+    function appExists(id) {
+      return exists(/databases/$(database)/documents/applications/$(id));
+    }
+    function appDoc(id) {
+      return get(/databases/$(database)/documents/applications/$(id)).data;
+    }
+
+    match /owners/{uid} {
+      allow read: if own(uid);
+      allow write: if false;
+    }
+
+    match /verifiedEmployers/{employerId} {
+      allow read: if true;
+      allow write: if owner();
+    }
+
+    match /reports/{reportId} {
+      allow create: if signedIn()
+        && request.resource.data.reporterId == request.auth.uid
+        && request.resource.data.jobId is string
+        && request.resource.data.reason is string
+        && request.resource.data.status == 'open';
+      allow read: if owner();
+      allow update: if owner()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'resolvedAt']);
+      allow delete: if owner();
+    }
+
+    match /users/{uid} {
+      allow create: if own(uid)
+        && request.resource.data.uid == uid
+        && request.resource.data.role in ['employee', 'student', 'employer'];
+      allow read: if own(uid) || owner();
+      allow update: if own(uid)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.role == resource.data.role;
+      allow delete: if false;
+
+      match /savedJobs/{jobId} {
+        allow read, delete: if own(uid);
+        allow create, update: if own(uid)
+          && request.resource.data.jobId == jobId
+          && activeJob(jobId);
+      }
+
+      // Private notes on applications and logged work shifts.
+      match /appNotes/{applicationId} {
+        allow read, write: if own(uid);
+      }
+      match /shifts/{shiftId} {
+        allow read, write: if own(uid);
+      }
+
+      match /notifications/{notificationId} {
+        allow read, delete: if own(uid);
+        allow update: if own(uid)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
+        allow create: if signedIn()
+          && request.resource.data.keys().hasAll(['title', 'body', 'read', 'createdAt', 'senderId'])
+          && request.resource.data.senderId == request.auth.uid
+          && (
+            uid == request.auth.uid
+            // site owner -> user (support chat replies)
+            || (owner() && request.resource.data.type == 'support_reply')
+            // student -> employer of the same application
+            || (
+              request.resource.data.type in ['new_application', 'application_withdrawn', 'message']
+              && appExists(request.resource.data.relatedId)
+              && appDoc(request.resource.data.relatedId).studentId == request.auth.uid
+              && appDoc(request.resource.data.relatedId).employerId == uid
+            )
+            // employer -> student of the same application
+            || (
+              request.resource.data.type in ['application_status', 'interview', 'message']
+              && appExists(request.resource.data.relatedId)
+              && appDoc(request.resource.data.relatedId).employerId == request.auth.uid
+              && appDoc(request.resource.data.relatedId).studentId == uid
+            )
+          );
+      }
+    }
+
+    match /employers/{uid} {
+      allow create: if own(uid)
+        && userRoleAfter(uid) == 'employer'
+        && request.resource.data.uid == uid;
+      allow read: if own(uid) || owner();
+      allow update: if own(uid)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'companyName', 'businessType', 'contactPerson', 'email', 'phone',
+          'address', 'description', 'website', 'logoUrl', 'templates', 'updatedAt'
+        ]);
+      allow delete: if false;
+
+      // Private star ratings and tags the employer gives applicants.
+      match /applicantMeta/{applicationId} {
+        allow read, write: if own(uid);
+      }
+    }
+
+    match /jobs/{jobId} {
+      // No administrator approval: an employer-published active job is public.
+      // Only the owning employer can change or delete it.
+      allow read: if resource.data.status in ['active', 'published']
+        || (signedIn() && resource.data.employerId == request.auth.uid)
+        || owner();
+      allow create: if employer()
+        && request.resource.data.employerId == request.auth.uid
+        && request.resource.data.status == 'active'
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        // Korea's 2026 legal minimum wage; the app also checks the 2027 rate.
+        && request.resource.data.hourlyWage is int
+        && request.resource.data.hourlyWage >= 10320;
+      allow update: if employer()
+        && resource.data.employerId == request.auth.uid
+        && request.resource.data.employerId == resource.data.employerId
+        && request.resource.data.status in ['active', 'paused', 'closed', 'expired'];
+      allow delete: if employer() && resource.data.employerId == request.auth.uid;
+    }
+
+    match /applications/{applicationId} {
+      // The document ID must be "{studentUid}_{jobId}". Students can only
+      // create it once, so a second application for the same job is rejected
+      // by the server, not just by the app.
+      allow create: if student()
+        && applicationId == request.auth.uid + '_' + request.resource.data.jobId
+        && request.resource.data.studentId == request.auth.uid
+        && request.resource.data.status == 'Pending'
+        && request.resource.data.jobId is string
+        && activeJob(request.resource.data.jobId)
+        && request.resource.data.employerId == get(/databases/$(database)/documents/jobs/$(request.resource.data.jobId)).data.employerId;
+      // Single-document reads of a missing application are allowed so the app
+      // can check "already applied?" without a permission error.
+      allow get: if signedIn()
+        && (
+          resource == null
+          || resource.data.studentId == request.auth.uid
+          || (resource.data.keys().hasAny(['studentUid']) && resource.data.studentUid == request.auth.uid)
+          || resource.data.employerId == request.auth.uid
+          || owner()
+        );
+      allow list: if signedIn()
+        && (
+          resource.data.studentId == request.auth.uid
+          || resource.data.employerId == request.auth.uid
+          || owner()
+        );
+      allow update: if signedIn() && (
+        // Employer: status, interview and chat fields. Withdrawn applications
+        // cannot be changed.
+        (
+          resource.data.employerId == request.auth.uid
+          && resource.data.status != 'Withdrawn'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status', 'updatedAt', 'interview',
+            'lastMessageAt', 'lastMessageBy', 'lastMessageText', 'employerReadAt', 'employerDeliveredAt'
+          ])
+          && request.resource.data.status in ['Pending', 'Under Review', 'Shortlisted', 'Accepted', 'Rejected']
+        )
+        ||
+        // Student: withdraw, chat fields and read marker.
+        (
+          resource.data.studentId == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status', 'updatedAt', 'lastMessageAt', 'lastMessageBy', 'lastMessageText', 'studentReadAt', 'studentDeliveredAt'
+          ])
+          && (
+            request.resource.data.status == resource.data.status
+            || (request.resource.data.status == 'Withdrawn'
+                && resource.data.status in ['Pending', 'Under Review', 'Shortlisted'])
+          )
+        )
+      );
+      allow delete: if false;
+
+      // Chat between the student and the employer of this application.
+      match /messages/{messageId} {
+        allow read: if signedIn()
+          && (appDoc(applicationId).studentId == request.auth.uid
+              || appDoc(applicationId).employerId == request.auth.uid);
+        allow create: if signedIn()
+          && request.resource.data.senderId == request.auth.uid
+          && (appDoc(applicationId).studentId == request.auth.uid
+              || appDoc(applicationId).employerId == request.auth.uid)
+          && appDoc(applicationId).status != 'Withdrawn'
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 2000;
+        // "Delete for me": a party adds only their own ID to deletedFor.
+        // "Delete for everyone": the sender blanks their own message.
+        allow update: if signedIn()
+          && (appDoc(applicationId).studentId == request.auth.uid
+              || appDoc(applicationId).employerId == request.auth.uid)
+          && (
+            (
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deletedFor'])
+              && request.resource.data.deletedFor.toSet()
+                   .difference(resource.data.get('deletedFor', []).toSet())
+                   .hasOnly([request.auth.uid])
+            )
+            || (
+              resource.data.senderId == request.auth.uid
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deletedForEveryone', 'text', 'deletedAt'])
+              && request.resource.data.deletedForEveryone == true
+              && request.resource.data.text == ''
+            )
+          );
+        allow delete: if false;
+      }
+    }
+
+    // "Contact us" chat between a signed-in user and the site owner.
+    match /supportThreads/{uid} {
+      allow read: if own(uid) || owner();
+      allow create: if own(uid) && request.resource.data.uid == uid;
+      allow update: if owner()
+        || (own(uid)
+            && request.resource.data.uid == resource.data.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'name', 'email', 'role', 'status', 'lastMessageAt', 'lastMessageText', 'lastMessageBy', 'userReadAt'
+            ]));
+      allow delete: if owner();
+
+      match /messages/{messageId} {
+        allow read: if own(uid) || owner();
+        allow create: if signedIn()
+          && request.resource.data.senderId == request.auth.uid
+          && ((own(uid) && request.resource.data.fromOwner == false)
+              || (owner() && request.resource.data.fromOwner == true))
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 2000;
+        allow update, delete: if owner();
+      }
+    }
+
+    // Contact form for visitors who are not logged in.
+    match /contactMessages/{id} {
+      allow create: if request.resource.data.keys().hasOnly(['name', 'email', 'message', 'status', 'uid', 'createdAt'])
+        && request.resource.data.status == 'new'
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 100
+        && request.resource.data.email is string
+        && request.resource.data.email.size() > 3 && request.resource.data.email.size() <= 200
+        && request.resource.data.message is string
+        && request.resource.data.message.size() > 0 && request.resource.data.message.size() <= 2000
+        && (request.resource.data.uid == null || (signedIn() && request.resource.data.uid == request.auth.uid));
+      allow read, update, delete: if owner();
+    }
+
+    // Public site settings (About page contact details), edited by the owner.
+    match /config/{docId} {
+      allow read: if true;
+      allow write: if owner();
+    }
+  }
+}

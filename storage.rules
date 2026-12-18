@@ -1,0 +1,31 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function signedIn() { return request.auth != null; }
+    function imageUpload() {
+      return request.resource != null
+        && request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/(jpeg|png|webp)');
+    }
+
+    match /users/{uid}/profile/{fileName} {
+      // Profile images are private to the account owner. The app stores their
+      // download URL on the application record only when the student applies.
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow write: if signedIn() && request.auth.uid == uid && imageUpload();
+    }
+
+    match /employers/{uid}/logo/{fileName} {
+      allow read: if true;
+      allow write: if signedIn() && request.auth.uid == uid && imageUpload();
+    }
+
+    match /resumes/{uid}/{fileName} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow write: if signedIn() && request.auth.uid == uid
+        && request.resource != null
+        && request.resource.size < 10 * 1024 * 1024
+        && request.resource.contentType.matches('(application/pdf|image/.*)');
+    }
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "454722826231",
+    "project_id": "workabroad-hub-e1fee",
+    "storage_bucket": "workabroad-hub-e1fee.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:454722826231:android:965fb7bb8e6e01dab108f2",
+        "android_client_info": {
+          "package_name": "com.example.workabroad_hub"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAEvHUbb8-wLLrgGFNxRERKi1a5ej_frHI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
